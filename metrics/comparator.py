@@ -50,20 +50,20 @@ class ModelComparator:
         if not self.results:
             self.run()
 
-        # Core metrics first, then diagnostic
+        # Core metrics: structural, interaction, distribution, composite
         metrics = [
-            # ── Core ──────────────────────────────────────────────
+            # ── Structural ────────────────────────────────────
             ("OTC",        "otc"),
             ("AORC",       "aorc"),
             ("OID",        "oid"),
+            # ── Interaction ────────────────────────────────────
             ("SAR",        "sar"),
             ("AFO",        "afo"),
+            # ── Distribution ───────────────────────────────────
             ("RE",         "re"),
             ("OC",         "oc"),
+            # ── Composite ──────────────────────────────────────
             ("Composite",  "composite"),
-            # ── Diagnostic ────────────────────────────────────────
-            ("OII",        "oii"),
-            ("DIAM",       "diam"),
         ]
 
         col_w   = 14

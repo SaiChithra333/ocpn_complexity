@@ -79,10 +79,13 @@ def test_sar_simple():
     sar = cm.shared_activity_ratio()
     assert abs(sar - round(2/3, 4)) < 1e-6
 
-def test_sd_equals_sar():
-    """SD and SAR use the same base formula in this implementation."""
+def test_sar_simple_verified():
+    """Verify SAR computation for simple model."""
     cm  = ComplexityMetrics(make_simple_model())
-    assert cm.shared_activity_ratio() == cm.synchronization_degree()
+    # SAR = activities with > 1 object / total activities
+    # Load Cargo and Start Route have > 1 object → 2/3
+    sar = cm.shared_activity_ratio()
+    assert abs(sar - round(2/3, 4)) < 1e-6
 
 def test_oii_isolated():
     cm  = ComplexityMetrics(make_isolated_model())
@@ -129,14 +132,19 @@ def test_from_dict():
     assert len(model.objects) == 2
 
 def test_composite_default_weights():
+    """Verify composite uses 7 core metrics with equal weights (1/7 each)."""
     cm     = ComplexityMetrics(make_simple_model())
     result = cm.compute_all()
+    # Weights: 1/7 ≈ 0.142857 for each of 7 core metrics
+    w = 1 / 7
     manual = (
-        0.2 * result.otc
-        + 0.2 * result.aorc
-        + 0.2 * result.oid
-        + 0.2 * result.sar
-        + 0.2 * result.sd
+        w * result.otc
+        + w * result.aorc
+        + w * result.oid
+        + w * result.sar
+        + w * result.afo
+        + w * result.re
+        + w * result.oc
     )
     assert abs(result.composite - round(manual, 4)) < 1e-4
 

@@ -705,8 +705,6 @@ def _draw_metric_table(ax: plt.Axes, result: MetricResult) -> None:
         ("Distribution", "OC   — Object Coupling",         result.oc,        ""),
         ("Composite",    f"C(G) — Composite  [{level}  {pct:.1f}%]",
                                                            result.composite, ""),
-        ("Diagnostic",   "OII  — Isolation Index",         result.oii,       ""),
-        ("Diagnostic",   "DIAM — Graph Diameter",          result.diam,      ""),
     ]
 
     section_colors = {
@@ -714,7 +712,6 @@ def _draw_metric_table(ax: plt.Axes, result: MetricResult) -> None:
         "Interaction":  "#FEF0E8",
         "Distribution": "#E8FEF0",
         "Composite":    "#FEE8F0",
-        "Diagnostic":   "#F3F3F3",
     }
 
     col_labels = ["Category", "Metric", "Value"]
