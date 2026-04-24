@@ -3,34 +3,40 @@ metrics/complexity.py
 =====================
 Implements all complexity metrics for an OCPNModel.
 
-Core metrics (7 — used in composite C(G))
+Core metrics (4 — used in composite C(G))
 ------------------------------------------
+All 4 are normalised to [0, 1] before compositing.
+
 A) Structural
-   OTC  — Object-Type Count
-   AORC — Activity–Object Relation Count
    OID  — Object Interaction Density
 
 B) Interaction-based
    SAR  — Shared Activity Ratio
-   AFO  — Activity Fan-Out
+   AFO  — Activity Fan-Out  (normalised by OTC)
 
 C) Distribution-aware
-   RE   — Relation Entropy  (Shannon entropy over activity–object distribution)
-   OC   — Object Coupling   (avg degree in interaction graph)
+   RE   — Relation Entropy  (normalised by log2(OTC))
 
 D) Composite
-   C(G) — weighted linear combination of all 7 above
+   C(G) — equal-weight average of the 4 normalised core metrics → [0, 1]
+
+Informational metrics (displayed in table, NOT part of composite)
+-----------------------------------------------------------------
+   OTC  — Object-Type Count       (raw count, context only)
+   AORC — Activity–Object Relation Count  (raw count, context only)
+   OC   — Object Coupling         (redundant with OID, kept for reference)
 
 Diagnostic / optional metrics (computed but NOT part of composite)
 -------------------------------------------------------------------
    OII  — Object Isolation Index
    DIAM — Interaction Graph Diameter
 
-Note on SD (Synchronization Degree)
-------------------------------------
-SD was removed from the core set because its formula is identical to SAR:
-    SD = SAR = |{a ∈ A : |objects(a)| > 1}| / |A|
-Keeping both would double-count the same signal in the composite score.
+Rationale for dropping OTC / AORC / OC from composite
+------------------------------------------------------
+  OTC  : After self-normalisation it always equals 1.0 — zero discriminative power.
+  AORC : Derivable from AFO × |A|; strongly correlated, adds no independent signal.
+  OC   : Summarises the same interaction graph as OID from a different angle;
+         introduces redundancy without new information.
 """
 
 from __future__ import annotations
@@ -52,23 +58,34 @@ class MetricResult:
     """
     Holds all computed metric values for one OCPNModel.
 
-    Core metrics (contribute to composite C(G)):
-        otc, aorc, oid, sar, afo, re, oc
+    Core metrics (4 — contribute to composite C(G), all normalised [0,1]):
+        oid, sar, afo_norm, re_norm
+
+    Informational metrics (displayed only, not in composite):
+        otc, aorc, afo (raw), re (raw), oc
 
     Diagnostic metrics (informational only):
         oii, diam
     """
     model_name: str
 
-    # ── Core metrics (composite inputs) ───────────────────────────────────
-    otc:  float = 0.0   # Object-Type Count
-    aorc: float = 0.0   # Activity–Object Relation Count
-    oid:  float = 0.0   # Object Interaction Density
-    sar:  float = 0.0   # Shared Activity Ratio
-    afo:  float = 0.0   # Activity Fan-Out
-    re:   float = 0.0   # Relation Entropy
-    oc:   float = 0.0   # Object Coupling
-    composite: float = 0.0  # C(G)
+    # ── Informational raw metrics (display only) ──────────────────────────
+    otc:  float = 0.0   # Object-Type Count          (raw)
+    aorc: float = 0.0   # Activity–Object Relation Count (raw)
+    oc:   float = 0.0   # Object Coupling            (raw, informational)
+
+    # ── Core metrics — raw values (for display in table) ──────────────────
+    oid:  float = 0.0   # Object Interaction Density  [0,1]
+    sar:  float = 0.0   # Shared Activity Ratio       [0,1]
+    afo:  float = 0.0   # Activity Fan-Out            (raw)
+    re:   float = 0.0   # Relation Entropy            (raw, bits)
+
+    # ── Core metrics — normalised values (used in composite) ──────────────
+    afo_norm: float = 0.0   # AFO / OTC               [0,1]
+    re_norm:  float = 0.0   # RE  / log2(OTC)         [0,1]
+
+    # ── Composite (normalised, always [0,1]) ──────────────────────────────
+    composite: float = 0.0  # C(G) = mean(oid, sar, afo_norm, re_norm)
 
     # ── Diagnostic metrics ─────────────────────────────────────────────────
     oii:  float = 0.0   # Object Isolation Index
@@ -80,19 +97,25 @@ class MetricResult:
     def as_dict(self) -> dict:
         """Return all metrics as a plain dictionary (useful for DataFrames)."""
         return {
-            "Model":                         self.model_name,
-            # Core
-            "OTC  – Object-Type Count":      self.otc,
-            "AORC – Relation Count":         self.aorc,
-            "OID  – Interaction Density":    self.oid,
-            "SAR  – Shared Activity Ratio":  self.sar,
-            "AFO  – Activity Fan-Out":       self.afo,
-            "RE   – Relation Entropy":       self.re,
-            "OC   – Object Coupling":        self.oc,
-            "C(G) – Composite Complexity":   self.composite,
+            "Model":                              self.model_name,
+            # Informational
+            "OTC  – Object-Type Count":           self.otc,
+            "AORC – Relation Count":              self.aorc,
+            # Core (raw)
+            "OID  – Interaction Density":         self.oid,
+            "SAR  – Shared Activity Ratio":       self.sar,
+            "AFO  – Activity Fan-Out (raw)":      self.afo,
+            "RE   – Relation Entropy (bits)":     self.re,
+            # Core (normalised)
+            "AFO_norm – Activity Fan-Out [0,1]":  self.afo_norm,
+            "RE_norm  – Relation Entropy [0,1]":  self.re_norm,
+            # Informational
+            "OC   – Object Coupling":             self.oc,
+            # Composite
+            "C(G) – Composite Complexity [0,1]":  self.composite,
             # Diagnostic
-            "OII  – Object Isolation Index": self.oii,
-            "DIAM – Graph Diameter":         self.diam,
+            "OII  – Object Isolation Index":      self.oii,
+            "DIAM – Graph Diameter":              self.diam,
         }
 
 
@@ -105,6 +128,9 @@ class ComplexityMetrics:
     Computes structural, interaction-aware, and distribution-aware complexity
     metrics for an OCPNModel.
 
+    Composite C(G) is the equal-weight mean of 4 normalised core metrics:
+        C(G) = (OID + SAR + AFO_norm + RE_norm) / 4    ∈ [0, 1]
+
     Usage
     -----
     >>> cm = ComplexityMetrics(model)
@@ -114,23 +140,17 @@ class ComplexityMetrics:
     Parameters
     ----------
     model : OCPNModel
-        The OCPN to evaluate.
     weights : dict, optional
         Custom weights for composite complexity.
-        Keys: 'w_otc', 'w_aorc', 'w_oid', 'w_sar', 'w_afo', 'w_re', 'w_oc'
-        All default to 1/7 ≈ 0.1429 (equal weighting across 7 core metrics).
+        Keys: 'w_oid', 'w_sar', 'w_afo', 'w_re'
+        All default to 0.25 (equal weighting across 4 core metrics).
     """
 
-    _W = round(1 / 7, 6)  # equal weight for each of 7 metrics
-
-    DEFAULT_WEIGHTS = {
-        "w_otc":  _W,
-        "w_aorc": _W,
-        "w_oid":  _W,
-        "w_sar":  _W,
-        "w_afo":  _W,
-        "w_re":   _W,
-        "w_oc":   _W,
+    DEFAULT_WEIGHTS: dict = {
+        "w_oid": 0.25,
+        "w_sar": 0.25,
+        "w_afo": 0.25,
+        "w_re":  0.25,
     }
 
     def __init__(
@@ -142,151 +162,36 @@ class ComplexityMetrics:
         self.weights = {**self.DEFAULT_WEIGHTS, **(weights or {})}
 
     # ─────────────────────────────────────────────────────────────────────
-    # A) Structural metrics
+    # Informational metrics (raw counts — display only, not in composite)
     # ─────────────────────────────────────────────────────────────────────
 
     def object_type_count(self) -> int:
         """
-        OTC — Object-Type Count
-        =======================
+        OTC — Object-Type Count  [informational]
+        =========================================
         Formula : OTC = |O|
-        Meaning : Raw count of distinct object types in the model.
-                  A higher OTC suggests a more heterogeneous process
-                  involving more real-world entity categories.
+        Displayed in the table for context.
+        NOT included in composite (self-normalises to 1.0 always).
         """
         return len(self.model.objects)
 
     def activity_object_relation_count(self) -> int:
         """
-        AORC — Activity–Object Relation Count
-        ======================================
+        AORC — Activity–Object Relation Count  [informational]
+        ========================================================
         Formula : AORC = |R|
-        Meaning : Total number of (activity, object-type) pairs.
-                  Reflects the overall density of bindings between
-                  process steps and data objects.
+        Displayed in the table for context.
+        NOT included in composite (strongly correlated with AFO × |A|).
         """
         return len(self.model.relations)
 
-    def object_interaction_density(self) -> float:
-        """
-        OID — Object Interaction Density
-        =================================
-        Formula : OID = |E_interaction| / (|O| * (|O|-1) / 2)
-                  where E_interaction = edges in the object interaction graph.
-
-        Meaning : Proportion of possible object-type pairs that actually
-                  co-occur in at least one activity.
-                  OID = 0  → no object types ever share an activity.
-                  OID = 1  → every pair of object types shares an activity.
-
-        Returns 0.0 for models with fewer than 2 object types.
-        """
-        n = len(self.model.objects)
-        if n < 2:
-            return 0.0
-        max_edges = n * (n - 1) / 2
-        actual_edges = self.model.interaction_graph.number_of_edges()
-        return round(actual_edges / max_edges, 4)
-
-    # ─────────────────────────────────────────────────────────────────────
-    # B) Interaction-based metrics
-    # ─────────────────────────────────────────────────────────────────────
-
-    def shared_activity_ratio(self) -> float:
-        """
-        SAR — Shared Activity Ratio
-        ============================
-        Formula : SAR = |{a ∈ A : |objects(a)| > 1}| / |A|
-
-        Meaning : Fraction of activities that touch more than one object type.
-                  High SAR → many cross-object interactions → higher coordination
-                  overhead and potential for synchronisation conflicts.
-
-        Returns 0.0 if the activity set is empty.
-
-        Note: SD (Synchronization Degree) has been removed from the core set
-        because it is mathematically identical to SAR. Using both would
-        double-count the same signal in the composite.
-        """
-        if not self.model.activities:
-            return 0.0
-        shared_count = sum(
-            1
-            for objs in self.model.activity_to_objects.values()
-            if len(objs) > 1
-        )
-        return round(shared_count / len(self.model.activities), 4)
-
-    def activity_fan_out(self) -> float:
-        """
-        AFO — Activity Fan-Out
-        ======================
-        Formula : AFO = (Σ_{a ∈ A} |objects(a)|) / |A|
-
-        Meaning : Average number of object types each activity touches.
-                  A high AFO signals that individual process steps are
-                  heavily loaded with cross-object responsibilities.
-                  Complements SAR: SAR tells you *how many* activities are
-                  shared; AFO tells you *how deeply* each activity is shared.
-
-        Returns 0.0 if no activities exist.
-        """
-        if not self.model.activities:
-            return 0.0
-        total = sum(len(objs) for objs in self.model.activity_to_objects.values())
-        return round(total / len(self.model.activities), 4)
-
-    # ─────────────────────────────────────────────────────────────────────
-    # C) Distribution-aware metrics (new core additions)
-    # ─────────────────────────────────────────────────────────────────────
-
-    def relation_entropy(self) -> float:
-        """
-        RE — Relation Entropy
-        ======================
-        Formula : RE = -Σ p(o) · log2(p(o))
-                  where p(o) = |activities involving o| / |R|
-
-        Meaning : Shannon entropy over the distribution of relations across
-                  object types.  Maximum entropy (uniform distribution)
-                  indicates a balanced model where no single object type
-                  dominates the relational structure.  Low entropy reveals
-                  structural skew — one or two objects drive most of the
-                  process complexity.
-
-                  Unlike OTC and AORC (raw counts), RE captures *imbalance*:
-                  two models with the same AORC can have very different RE if
-                  one concentrates relations on a single object type.
-
-        Returns 0.0 if no relations exist.
-        """
-        if not self.model.relations:
-            return 0.0
-        total_relations = len(self.model.relations)
-        entropy = 0.0
-        for obj in self.model.objects:
-            count = len(self.model.object_to_activities[obj])
-            if count > 0:
-                p = count / total_relations
-                entropy -= p * math.log2(p)
-        return round(entropy, 4)
-
     def object_coupling(self) -> float:
         """
-        OC — Object Coupling
-        ====================
+        OC — Object Coupling  [informational]
+        =======================================
         Formula : OC = (2 · |E|) / |O|   (= average degree in interaction graph)
-
-        Meaning : Average number of other object types each object type is
-                  directly connected to through shared activities.
-                  High OC → tightly coupled object types → harder to isolate
-                  or evolve one object type independently.
-
-                  Complements OID: OID is a global graph-density ratio;
-                  OC is a per-node average that is sensitive to skew
-                  (a star-topology graph has low OID but high OC at the hub).
-
-        Returns 0.0 for models with no objects.
+        Displayed in the table for context.
+        NOT included in composite (redundant with OID — same graph).
         """
         G = self.model.interaction_graph
         if len(G.nodes) == 0:
@@ -295,50 +200,151 @@ class ComplexityMetrics:
         return round(sum(degrees) / len(degrees), 4)
 
     # ─────────────────────────────────────────────────────────────────────
-    # D) Composite complexity  (7-metric weighted combination)
+    # A) Core metric 1 — Structural
+    # ─────────────────────────────────────────────────────────────────────
+
+    def object_interaction_density(self) -> float:
+        """
+        OID — Object Interaction Density  [core, naturally [0,1]]
+        ===========================================================
+        Formula : OID = |E_interaction| / (|O|×(|O|−1)/2)
+
+        Meaning : Proportion of possible object-type pairs that actually
+                  co-occur in at least one activity.
+                  0 → no pairs share any activity.
+                  1 → every pair of object types shares an activity.
+
+        Already bounded [0,1] — no further normalisation needed.
+        Returns 0.0 for models with fewer than 2 object types.
+        """
+        n = len(self.model.objects)
+        if n < 2:
+            return 0.0
+        max_edges    = n * (n - 1) / 2
+        actual_edges = self.model.interaction_graph.number_of_edges()
+        return round(actual_edges / max_edges, 4)
+
+    # ─────────────────────────────────────────────────────────────────────
+    # B) Core metrics 2 & 3 — Interaction-based
+    # ─────────────────────────────────────────────────────────────────────
+
+    def shared_activity_ratio(self) -> float:
+        """
+        SAR — Shared Activity Ratio  [core, naturally [0,1]]
+        ======================================================
+        Formula : SAR = |{a ∈ A : |objects(a)| > 1}| / |A|
+
+        Meaning : Fraction of activities that touch more than one object type.
+                  Already bounded [0,1] — no further normalisation needed.
+        Returns 0.0 if no activities exist.
+        """
+        if not self.model.activities:
+            return 0.0
+        shared = sum(
+            1 for objs in self.model.activity_to_objects.values()
+            if len(objs) > 1
+        )
+        return round(shared / len(self.model.activities), 4)
+
+    def activity_fan_out(self) -> tuple[float, float]:
+        """
+        AFO — Activity Fan-Out  [core, normalised by OTC]
+        ===================================================
+        Raw formula    : AFO_raw  = (Σ_{a∈A} |objects(a)|) / |A|
+        Normalised     : AFO_norm = AFO_raw / OTC   ∈ [0, 1]
+
+        Normalisation rationale: the maximum possible fan-out per activity
+        equals OTC (every activity touches every object type), so dividing
+        by OTC maps the raw value to [0, 1].
+
+        Returns (afo_raw, afo_norm).
+        Returns (0.0, 0.0) if no activities exist.
+        """
+        if not self.model.activities:
+            return 0.0, 0.0
+        total    = sum(len(objs) for objs in self.model.activity_to_objects.values())
+        afo_raw  = round(total / len(self.model.activities), 4)
+        otc_safe = max(len(self.model.objects), 1)
+        afo_norm = round(min(afo_raw / otc_safe, 1.0), 4)
+        return afo_raw, afo_norm
+
+    # ─────────────────────────────────────────────────────────────────────
+    # C) Core metric 4 — Distribution-aware
+    # ─────────────────────────────────────────────────────────────────────
+
+    def relation_entropy(self) -> tuple[float, float]:
+        """
+        RE — Relation Entropy  [core, normalised by log2(OTC)]
+        ========================================================
+        Raw formula    : RE_raw  = −Σ p(o)·log2(p(o))
+                         where p(o) = |activities involving o| / |R|
+
+        Normalised     : RE_norm = RE_raw / log2(OTC)   ∈ [0, 1]
+
+        Normalisation rationale: maximum Shannon entropy over OTC outcomes
+        equals log2(OTC) (uniform distribution), so dividing maps RE to [0,1].
+
+        Meaning : 0 → all relations concentrate on one object type (maximum skew).
+                  1 → relations distributed perfectly uniformly across all types.
+
+        Returns (re_raw, re_norm).
+        Returns (0.0, 0.0) if no relations exist.
+        """
+        if not self.model.relations:
+            return 0.0, 0.0
+
+        otc_safe = max(len(self.model.objects), 1)
+        total    = len(self.model.relations)
+        entropy  = 0.0
+        for obj in self.model.objects:
+            count = len(self.model.object_to_activities[obj])
+            if count > 0:
+                p = count / total
+                entropy -= p * math.log2(p)
+
+        re_raw  = round(entropy, 4)
+        re_max  = math.log2(otc_safe) if otc_safe > 1 else 1.0
+        re_norm = round(min(re_raw / re_max, 1.0), 4) if re_max > 0 else 0.0
+        return re_raw, re_norm
+
+    # ─────────────────────────────────────────────────────────────────────
+    # D) Composite complexity  (4-metric, fully normalised, [0,1])
     # ─────────────────────────────────────────────────────────────────────
 
     def composite_complexity(
         self,
-        otc:  float,
-        aorc: float,
-        oid:  float,
-        sar:  float,
-        afo:  float,
-        re:   float,
-        oc:   float,
+        oid:      float,
+        sar:      float,
+        afo_norm: float,
+        re_norm:  float,
     ) -> float:
         """
-        C(G) — Composite Complexity Score
-        ===================================
-        Formula : C(G) = w1·OTC + w2·AORC + w3·OID + w4·SAR
-                        + w5·AFO + w6·RE   + w7·OC
+        C(G) — Composite Complexity Score  [0, 1]
+        ==========================================
+        Formula : C(G) = w_oid·OID + w_sar·SAR + w_afo·AFO_norm + w_re·RE_norm
 
-        The 7 core metrics span three dimensions of OCPN complexity:
-          Structural   : OTC, AORC, OID
-          Interaction  : SAR, AFO
-          Distribution : RE,  OC
+        All four inputs are normalised to [0, 1], so C(G) ∈ [0, 1].
+        Default weights are equal (0.25 each).
 
-        Note: OTC, AORC, AFO, OC, and RE are raw or unbounded values.
-              Normalise them before computing the composite when comparing
-              models of very different sizes.
+        Metric roles
+        ------------
+          OID      — structural density  (graph-level: how connected?)
+          SAR      — interaction breadth (activity-level: how shared?)
+          AFO_norm — interaction depth   (per-activity load: how heavy?)
+          RE_norm  — distribution balance(entropy-level: how balanced?)
 
         Parameters
         ----------
-        otc, aorc, oid, sar, afo, re, oc : float
-            Pre-computed metric values.
+        oid, sar, afo_norm, re_norm : float  — pre-normalised [0,1] values
         """
         w = self.weights
         score = (
-            w["w_otc"]  * otc
-            + w["w_aorc"] * aorc
-            + w["w_oid"]  * oid
-            + w["w_sar"]  * sar
-            + w["w_afo"]  * afo
-            + w["w_re"]   * re
-            + w["w_oc"]   * oc
+            w["w_oid"] * oid
+            + w["w_sar"] * sar
+            + w["w_afo"] * afo_norm
+            + w["w_re"]  * re_norm
         )
-        return round(score, 4)
+        return round(min(score, 1.0), 4)
 
     # ─────────────────────────────────────────────────────────────────────
     # E) Diagnostic / optional metrics
@@ -347,22 +353,15 @@ class ComplexityMetrics:
     def object_isolation_index(self) -> float:
         """
         OII — Object Isolation Index  [diagnostic]
-        ==============================
+        ============================================
         Formula : OII = |{o ∈ O : o appears in no relation}| / |O|
-
-        Meaning : Proportion of declared object types that are never
-                  referenced by any activity.  OII > 0 often indicates
-                  modelling gaps — objects declared but not yet integrated
-                  into the process.  Useful as a quality-assurance check
-                  rather than a complexity signal.
-
+        Proportion of declared object types never referenced by any activity.
         Returns 0.0 if no objects are declared.
         """
         if not self.model.objects:
             return 0.0
         isolated = sum(
-            1
-            for o in self.model.objects
+            1 for o in self.model.objects
             if len(self.model.object_to_activities[o]) == 0
         )
         return round(isolated / len(self.model.objects), 4)
@@ -370,24 +369,17 @@ class ComplexityMetrics:
     def interaction_graph_diameter(self) -> float:
         """
         DIAM — Interaction Graph Diameter  [diagnostic]
-        ===================================
-        Formula : diameter of the object interaction graph
-                  (longest shortest path between any two nodes).
-
-        Meaning : Structural spread of the interaction network.
-                  A large diameter indicates that some object types are
-                  far apart in the process, requiring many intermediary
-                  activities to bridge them.  Computed on the largest
-                  connected component when the graph is disconnected.
-
-        Returns 0.0 if the graph has fewer than 2 nodes.
+        =================================================
+        Longest shortest path in the object interaction graph.
+        Computed on the largest connected component when disconnected.
+        Returns 0.0 if fewer than 2 nodes.
         """
         G = self.model.interaction_graph
         if G.number_of_nodes() < 2:
             return 0.0
         if not nx.is_connected(G):
             largest = max(nx.connected_components(G), key=len)
-            G_sub = G.subgraph(largest)
+            G_sub   = G.subgraph(largest)
             if G_sub.number_of_nodes() < 2:
                 return 0.0
             return float(nx.diameter(G_sub))
@@ -401,27 +393,37 @@ class ComplexityMetrics:
         """
         Compute every metric and return a MetricResult instance.
 
-        Returns
-        -------
-        MetricResult
-            Dataclass holding all metric values and the weights used.
+        Composite C(G) = mean(OID, SAR, AFO_norm, RE_norm)  ∈ [0, 1].
         """
+        # Informational
         otc  = self.object_type_count()
         aorc = self.activity_object_relation_count()
-        oid  = self.object_interaction_density()
-        sar  = self.shared_activity_ratio()
-        afo  = self.activity_fan_out()
-        re   = self.relation_entropy()
         oc   = self.object_coupling()
-        comp = self.composite_complexity(otc, aorc, oid, sar, afo, re, oc)
 
+        # Core
+        oid              = self.object_interaction_density()
+        sar              = self.shared_activity_ratio()
+        afo_raw, afo_norm = self.activity_fan_out()
+        re_raw,  re_norm  = self.relation_entropy()
+
+        # Composite — all inputs already [0,1]
+        comp = self.composite_complexity(oid, sar, afo_norm, re_norm)
+
+        # Diagnostic
         oii  = self.object_isolation_index()
         diam = self.interaction_graph_diameter()
 
         return MetricResult(
-            model_name=self.model.name,
-            otc=otc, aorc=aorc, oid=oid, sar=sar, afo=afo,
-            re=re, oc=oc, composite=comp,
+            model_name = self.model.name,
+            # informational
+            otc=otc, aorc=aorc, oc=oc,
+            # core raw
+            oid=oid, sar=sar, afo=afo_raw, re=re_raw,
+            # core normalised
+            afo_norm=afo_norm, re_norm=re_norm,
+            # composite
+            composite=comp,
+            # diagnostic
             oii=oii, diam=diam,
             weights=self.weights.copy(),
         )
@@ -432,46 +434,38 @@ class ComplexityMetrics:
 
     @staticmethod
     def print_report(result: MetricResult) -> None:
-        """
-        Print a formatted report of all computed metrics to stdout.
-
-        Parameters
-        ----------
-        result : MetricResult
-            Output of compute_all().
-        """
-        sep  = "═" * 62
+        """Print a formatted complexity report to stdout."""
+        sep = "═" * 66
         print(f"\n{sep}")
         print(f"  OCPN COMPLEXITY REPORT — {result.model_name}")
         print(sep)
 
-        print("\n  ┌─ A) Structural Metrics ────────────────────────────────┐")
+        print("\n  ┌─ Informational Metrics (not in composite) ─────────────────┐")
         print(f"  │  OTC  – Object-Type Count          : {result.otc:>8}")
         print(f"  │  AORC – Activity–Object Relations  : {result.aorc:>8}")
-        print(f"  │  OID  – Object Interaction Density : {result.oid:>8.4f}")
-        print("  └───────────────────────────────────────────────────────┘")
-
-        print("\n  ┌─ B) Interaction-Based Metrics ─────────────────────────┐")
-        print(f"  │  SAR  – Shared Activity Ratio      : {result.sar:>8.4f}")
-        print(f"  │  AFO  – Activity Fan-Out           : {result.afo:>8.4f}")
-        print("  └───────────────────────────────────────────────────────┘")
-
-        print("\n  ┌─ C) Distribution-Aware Metrics ────────────────────────┐")
-        print(f"  │  RE   – Relation Entropy (bits)    : {result.re:>8.4f}")
         print(f"  │  OC   – Object Coupling            : {result.oc:>8.4f}")
-        print("  └───────────────────────────────────────────────────────┘")
+        print("  └────────────────────────────────────────────────────────────┘")
 
-        print("\n  ┌─ D) Composite Complexity ──────────────────────────────┐")
+        print("\n  ┌─ Core Metrics (composite inputs, all normalised [0,1]) ─────┐")
+        print(f"  │  OID  – Interaction Density        : {result.oid:>8.4f}  [0,1]")
+        print(f"  │  SAR  – Shared Activity Ratio      : {result.sar:>8.4f}  [0,1]")
+        print(f"  │  AFO  – Activity Fan-Out (raw)     : {result.afo:>8.4f}")
+        print(f"  │  AFO  – Activity Fan-Out (norm)    : {result.afo_norm:>8.4f}  [0,1]")
+        print(f"  │  RE   – Relation Entropy (bits)    : {result.re:>8.4f}")
+        print(f"  │  RE   – Relation Entropy (norm)    : {result.re_norm:>8.4f}  [0,1]")
+        print("  └────────────────────────────────────────────────────────────┘")
+
+        print("\n  ┌─ Composite Complexity ──────────────────────────────────────┐")
         w = result.weights
-        print(f"  │  Weights → OTC:{w['w_otc']:.4f} AORC:{w['w_aorc']:.4f} "
-              f"OID:{w['w_oid']:.4f} SAR:{w['w_sar']:.4f}")
-        print(f"  │           AFO:{w['w_afo']:.4f}  RE:{w['w_re']:.4f}  "
-              f"OC:{w['w_oc']:.4f}")
-        print(f"  │  C(G) – Composite Score            : {result.composite:>8.4f}")
-        print("  └───────────────────────────────────────────────────────┘")
+        print(f"  │  Weights → OID:{w['w_oid']:.2f}  SAR:{w['w_sar']:.2f}"
+              f"  AFO:{w['w_afo']:.2f}  RE:{w['w_re']:.2f}")
+        print(f"  │  C(G) = (OID + SAR + AFO_norm + RE_norm) / 4")
+        print(f"  │  C(G) – Composite Score [0,1]      : {result.composite:>8.4f}")
+        print(f"  │  Complexity %                      : {result.composite*100:>7.1f}%")
+        print("  └────────────────────────────────────────────────────────────┘")
 
-        print("\n  ┌─ E) Diagnostic Metrics (not in composite) ─────────────┐")
+        print("\n  ┌─ Diagnostic Metrics (not in composite) ─────────────────────┐")
         print(f"  │  OII  – Object Isolation Index     : {result.oii:>8.4f}")
         print(f"  │  DIAM – Interaction Graph Diameter : {result.diam:>8.1f}")
-        print("  └───────────────────────────────────────────────────────┘")
+        print("  └────────────────────────────────────────────────────────────┘")
         print(f"\n{sep}\n")

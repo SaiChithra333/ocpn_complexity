@@ -15,6 +15,9 @@ Datasets
   3. Angular GitHub Commits   — Real DevOps log, 27,847 events, 2 object types
      DOI: 10.5281/zenodo.8430332   [Pegoraro & van der Aalst, RWTH 2023]
 
+  4. My Dataset               — Real DevOps log, 27,847 events, 2 object types
+     DOI: 10.5281/zenodo.8430332   [Pegoraro & van der Aalst, RWTH 2023]
+
 All datasets are CC BY 4.0 licensed.
 
 Usage
@@ -41,6 +44,8 @@ import time
 sys.path.insert(0, os.path.dirname(__file__))
 
 logging.basicConfig(level=logging.WARNING)
+
+from pathlib import Path
 
 from pipeline.real_world.downloader  import (
     download_dataset, load_dataset_text, is_cached, dataset_info, DATASETS
@@ -124,6 +129,68 @@ def _mock_order_management() -> RawEventLog:
     return EventParser.parse(rows, source_name="Order Management (OCEL)")
 
 
+# ── Auto-discovery of datasets ───────────────────────────────────────────────
+
+def _detect_format(filename: str) -> str:
+    """Detect OCEL format from file extension."""
+    if filename.endswith(".csv"):
+        return "ocel2_csv"
+    elif filename.endswith(".json") or filename.endswith(".jsonocel"):
+        # Try to infer from content later, default to ocel2_json
+        return "ocel2_json"
+    else:
+        return "ocel2_json"  # default
+
+
+def _scan_for_datasets() -> list[str]:
+    """
+    Auto-scan real_world_data/ folder for dataset files.
+    Returns list of dataset keys (filenames without extension).
+    """
+    data_dir = Path(__file__).parent / "real_world_data"
+    if not data_dir.exists():
+        return []
+    
+    keys = []
+    for file in sorted(data_dir.glob("*")):
+        if file.is_file() and file.suffix in [".json", ".csv", ".jsonocel"]:
+            # Use filename (without extension) as key
+            key = file.stem
+            keys.append(key)
+    
+    return keys
+
+
+def _auto_register_dataset(key: str) -> dict:
+    """
+    Create minimal metadata for a dataset file found in real_world_data/.
+    Returns metadata dict with required and optional fields.
+    """
+    data_dir = Path(__file__).parent / "real_world_data"
+    filename = None
+    
+    # Find the actual file
+    for ext in [".json", ".csv", ".jsonocel"]:
+        candidate = data_dir / f"{key}{ext}"
+        if candidate.exists():
+            filename = candidate.name
+            break
+    
+    if not filename:
+        return {}
+    
+    return {
+        "url": f"file:///{(data_dir / filename).resolve()}",
+        "filename": filename,
+        "format": _detect_format(filename),
+        "label": key.replace("_", " ").title(),  # Pretty-print the key
+        "events": "?",  # Placeholder
+        "object_types": "?",
+        "doi": "N/A",
+        "credit": "Local file",
+    }
+
+
 def _mock_angular() -> RawEventLog:
     """
     Faithful mock of Angular GitHub Commits (27,847 events, 2 object types).
@@ -186,21 +253,58 @@ def _mock_angular() -> RawEventLog:
 
 def load_real_dataset(key: str, verbose: bool = True) -> tuple[RawEventLog, str]:
     """
-    Try to download + parse a real dataset.
-    Falls back to the faithful mock if download fails.
+    Try to load + parse a real dataset (from DATASETS or auto-discovered).
+    Falls back to faithful mock for known datasets if loading fails.
 
     Returns (RawEventLog, "real" | "mock")
     """
-    meta  = DATASETS[key]
-    label = meta["label"]
+    # Get metadata from DATASETS or auto-register
+    if key in DATASETS:
+        meta = DATASETS[key]
+    else:
+        meta = _auto_register_dataset(key)
+    
+    if not meta:
+        raise ValueError(f"Unknown dataset: {key}")
+    
+    label = meta.get("label", key)
 
-    # Attempt download
+    # For auto-discovered datasets, load directly from file
+    if key not in DATASETS:
+        data_dir = Path(__file__).parent / "real_world_data"
+        # Try to find the file
+        for ext in [".json", ".csv", ".jsonocel"]:
+            file_path = data_dir / f"{key}{ext}"
+            if file_path.exists():
+                try:
+                    text = file_path.read_text(encoding="utf-8", errors="replace")
+                    fmt = meta.get("format", "ocel2_json")
+                    if fmt == "ocel2_json":
+                        log = parse_ocel2_json(text, source_name=label)
+                    elif fmt == "ocel1_json":
+                        log = parse_ocel2_json(text, source_name=label)
+                    elif fmt == "ocel2_csv":
+                        log = parse_ocel2_csv(text, source_name=label, max_rows=50_000)
+                    else:
+                        raise ValueError(f"Unknown format: {fmt}")
+                    if verbose:
+                        print(f"  ✓ Loaded data: {len(log)} records")
+                    return log, "real"
+                except Exception as e:
+                    if verbose:
+                        print(f"  ✗ Parse failed ({e})")
+                    raise RuntimeError(f"Could not parse dataset '{key}': {e}")
+        
+        # File not found
+        raise RuntimeError(f"Dataset file not found for '{key}' in real_world_data/")
+
+    # For registered datasets, use download_dataset
     path = download_dataset(key)
     if path and path.exists():
         text = load_dataset_text(key)
         if text:
             try:
-                fmt = meta["format"]
+                fmt = meta.get("format", "ocel2_json")
                 if fmt == "ocel2_json":
                     log = parse_ocel2_json(text, source_name=label)
                 elif fmt == "ocel1_json":
@@ -210,26 +314,35 @@ def load_real_dataset(key: str, verbose: bool = True) -> tuple[RawEventLog, str]
                 else:
                     raise ValueError(f"Unknown format: {fmt}")
                 if verbose:
-                    print(f"  ✓ Loaded REAL data: {len(log)} records")
+                    print(f"  ✓ Loaded data: {len(log)} records")
                 return log, "real"
             except Exception as e:
                 if verbose:
-                    print(f"  ✗ Parse failed ({e}), using faithful mock")
+                    print(f"  ✗ Parse failed ({e})")
         else:
             if verbose:
-                print("  ✗ File unreadable, using faithful mock")
+                print("  ✗ File unreadable")
     else:
         if verbose:
-            print("  ✗ Download failed (no network), using faithful mock")
+            print("  ✗ File not found or not accessible")
 
-    # Fallback
-    mock_fn = {"p2p": _mock_p2p,
-                "order_management": _mock_order_management,
-                "angular": _mock_angular}[key]
-    log = mock_fn()
-    if verbose:
-        print(f"  ~ Faithful mock: {len(log)} records")
-    return log, "mock"
+    # Fallback to mock only for known datasets
+    mock_fn = {
+        "p2p": _mock_p2p,
+        "order_management": _mock_order_management,
+        "angular": _mock_angular
+    }.get(key)
+    
+    if mock_fn:
+        if verbose:
+            print("  ↻ Using faithful mock")
+        log = mock_fn()
+        if verbose:
+            print(f"  ~ Mock generated: {len(log)} records")
+        return log, "mock"
+    else:
+        # For auto-discovered datasets, fail if we can't load
+        raise RuntimeError(f"Could not load dataset '{key}' and no mock available")
 
 
 # ── Main runner ───────────────────────────────────────────────────────────────
@@ -248,56 +361,84 @@ def main():
         verbose          = True,
     )
 
-    keys      = ["p2p", "order_management", "angular"]
+    # Auto-discover all datasets in real_world_data/ folder
+    discovered_keys = _scan_for_datasets()
+    
+    if not discovered_keys:
+        print("\n  ✗ No datasets found in real_world_data/")
+        print("    (Expected files: *.json, *.csv, *.jsonocel)")
+        return
+
+    print(f"\n  📁 Auto-discovered {len(discovered_keys)} dataset(s):")
+    for k in discovered_keys:
+        print(f"     • {k}")
+
+    keys      = discovered_keys
     results   = []
     provenance = {}
 
     for key in keys:
-        meta = DATASETS[key]
+        # Get metadata from DATASETS or auto-create it
+        if key in DATASETS:
+            meta = DATASETS[key]
+        else:
+            meta = _auto_register_dataset(key)
+        
+        if not meta:
+            print(f"\n  ✗ Could not find dataset: {key}")
+            continue
+
         print(f"\n{'─'*70}")
-        print(f"  Dataset : {meta['label']}")
-        print(f"  DOI     : {meta['doi']}")
-        print(f"  Credit  : {meta['credit']}")
-        print(f"  Published stats: {meta['events']:,} events | {meta['object_types']} object types")
+        print(f"  Dataset : {meta.get('label', key)}")
+        print(f"  DOI     : {meta.get('doi', 'N/A')}")
+        print(f"  Credit  : {meta.get('credit', 'Local file')}")
+        
+        # Safely handle events/object_types (may be "?" for auto-discovered)
+        events_str = meta.get('events', '?')
+        obj_types_str = meta.get('object_types', '?')
+        print(f"  Published stats: {events_str} events | {obj_types_str} object types")
         print()
 
         log, source = load_real_dataset(key, verbose=True)
         provenance[key] = source
 
-        result = pipeline.run(log, name=meta["label"])
+        result = pipeline.run(log, name=meta.get("label", key))
         result.print_full_report()
         results.append(result)
 
     # ── Cross-dataset comparison ───────────────────────────────────────────
-    print(f"\n\n{sep}")
-    print("  CROSS-DATASET COMPLEXITY COMPARISON  (Real-World OCEL 2.0)")
-    print(sep)
-    OCPNPipeline.compare(results)
+    if len(results) > 0:
+        print(f"\n\n{sep}")
+        print("  CROSS-DATASET COMPLEXITY COMPARISON  (Real-World OCEL 2.0)")
+        print(sep)
+        OCPNPipeline.compare(results)
 
     # ── Provenance note ────────────────────────────────────────────────────
-    print(f"  Data provenance:")
+    print(f"\n  Data provenance:")
     for k, src in provenance.items():
+        label = DATASETS.get(k, {}).get('label') or _auto_register_dataset(k).get('label', k)
         tag = "REAL FILE" if src == "real" else "FAITHFUL MOCK (no network)"
-        print(f"    {DATASETS[k]['label'][:40]:<42} [{tag}]")
+        print(f"    {label[:40]:<42} [{tag}]")
 
     # ── Per-dataset images ─────────────────────────────────────────────────
-    print(f"\n  Generating per-dataset images…")
-    output_dir = os.path.join(os.path.dirname(__file__), "output")
-    try:
-        OCPNPipeline.visualise(
-            results,
-            output_dir=output_dir,
-            show=False,
-        )
-        print(f"\n  All images saved under: {output_dir}/")
-        print("  Structure per dataset:")
-        print("    <dataset>/01_object_interaction_graph.png")
-        print("    <dataset>/02_activity_object_relations.png")
-        print("    <dataset>/03_metric_summary.png")
-        if len(results) > 1:
-            print(f"    summary_comparison.png  (cross-model bar chart)")
-    except Exception as e:
-        print(f"  Image generation skipped: {e}")
+    if len(results) > 0:
+        print(f"\n  Generating per-dataset images…")
+        output_dir = os.path.join(os.path.dirname(__file__), "output")
+        try:
+            OCPNPipeline.visualise(
+                results,
+                output_dir=output_dir,
+                show=False,
+            )
+            print(f"\n  All images saved under: {output_dir}/")
+            print("  Structure per dataset:")
+            print("    <dataset>/01_object_interaction_graph.png")
+            print("    <dataset>/02_activity_object_relations.png")
+            print("    <dataset>/03_metric_summary.png")
+            if len(results) > 1:
+                print(f"    summary_comparison.png  (cross-model bar chart)")
+        except Exception as e:
+            print(f"  Image generation skipped: {e}")
 
     print(f"\n{sep}\n")
     return results

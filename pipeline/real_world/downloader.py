@@ -63,6 +63,15 @@ DATASETS = {
         "doi": "10.5281/zenodo.8430332",
         "credit": "Pegoraro & van der Aalst, RWTH Aachen, 2023 (CC BY 4.0)",
     },
+    "email": {
+        "url": "file:///D:/avita/Desktop/SEM-6/Subjects/PMA/ocpn_complexity_v4/ocpn_complexity/real_world_data/enron_top_10000.json",
+        "filename": "enron_top_10000.json",
+        "format": "ocel2_json",
+        "label": "enron_top_10000 Email Dataset",
+        "doi":"10.5281/zenodo.18334093",
+        "events": 27847, "object_types": 2,
+        "credit": "Pegoraro & van der Aalst, RWTH Aachen, 2023 (CC BY 4.0)",
+    },
 }
 
 
